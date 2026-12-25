@@ -4,11 +4,15 @@ pragma solidity ^0.8.20;
 contract InferenceVerifier {
     address public owner;
     uint256 public constant MIN_STAKE = 0.01 ether;
+    uint256 public constant WITHDRAW_DELAY = 1 days;
 
     mapping(address => uint256) public nodeStakes;
+    mapping(address => uint256) public withdrawUnlockTime;
     mapping(bytes32 => bool) public attested;
 
     event NodeStaked(address indexed node, uint256 totalStake);
+    event WithdrawRequested(address indexed node, uint256 unlockTime);
+    event NodeWithdrawn(address indexed node, uint256 amount);
     event NodeSlashed(address indexed node, uint256 slashedAmount, address indexed challenger);
     event ReceiptVerified(bytes32 indexed receiptHash, address indexed signer);
 
@@ -16,11 +20,31 @@ contract InferenceVerifier {
         owner = msg.sender;
     }
 
-    // Economic bond: nodes lock collateral before serving verifiable inference
     function registerAndStake() external payable {
         require(msg.value >= MIN_STAKE, "insufficient stake");
+        withdrawUnlockTime[msg.sender] = 0; // cancel pending exit on restake
         nodeStakes[msg.sender] += msg.value;
         emit NodeStaked(msg.sender, nodeStakes[msg.sender]);
+    }
+
+    function requestWithdraw() external {
+        require(nodeStakes[msg.sender] > 0, "no active stake");
+        withdrawUnlockTime[msg.sender] = block.timestamp + WITHDRAW_DELAY;
+        emit WithdrawRequested(msg.sender, withdrawUnlockTime[msg.sender]);
+    }
+
+    function withdraw() external {
+        uint256 amount = nodeStakes[msg.sender];
+        uint256 unlock = withdrawUnlockTime[msg.sender];
+        require(amount > 0, "no active stake");
+        require(unlock > 0 && block.timestamp >= unlock, "withdraw timelock active");
+
+        nodeStakes[msg.sender] = 0;
+        withdrawUnlockTime[msg.sender] = 0;
+        (bool sent, ) = payable(msg.sender).call{value: amount}("");
+        require(sent, "ETH transfer failed");
+
+        emit NodeWithdrawn(msg.sender, amount);
     }
 
     function verifyReceipt(
@@ -49,15 +73,16 @@ contract InferenceVerifier {
         emit ReceiptVerified(receiptHash, signer);
     }
 
-    // Game-theoretic penalty: slash malicious node bond and reward challenger
     function slashInvalidNode(address maliciousNode, bytes32 fraudulentReceipt) external {
         require(msg.sender == owner, "only protocol governance");
         uint256 penalty = nodeStakes[maliciousNode];
         require(penalty > 0, "no active stake");
 
         nodeStakes[maliciousNode] = 0;
+        withdrawUnlockTime[maliciousNode] = 0;
         attested[fraudulentReceipt] = false;
-        payable(msg.sender).transfer(penalty);
+        (bool sent, ) = payable(msg.sender).call{value: penalty}("");
+        require(sent, "ETH transfer failed");
 
         emit NodeSlashed(maliciousNode, penalty, msg.sender);
     }
