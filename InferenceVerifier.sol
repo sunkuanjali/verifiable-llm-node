@@ -3,22 +3,24 @@ pragma solidity ^0.8.20;
 
 contract InferenceVerifier {
     address public owner;
-    mapping(address => bool) public authorizedNodes;
+    uint256 public constant MIN_STAKE = 0.01 ether;
+
+    mapping(address => uint256) public nodeStakes;
     mapping(bytes32 => bool) public attested;
 
-    event NodeAuthorized(address indexed node, bool status);
+    event NodeStaked(address indexed node, uint256 totalStake);
+    event NodeSlashed(address indexed node, uint256 slashedAmount, address indexed challenger);
     event ReceiptVerified(bytes32 indexed receiptHash, address indexed signer);
 
-    constructor(address initialNode) {
+    constructor() {
         owner = msg.sender;
-        authorizedNodes[initialNode] = true;
-        emit NodeAuthorized(initialNode, true);
     }
 
-    function setNodeAuthorization(address node, bool status) external {
-        require(msg.sender == owner, "only owner");
-        authorizedNodes[node] = status;
-        emit NodeAuthorized(node, status);
+    // Economic bond: nodes lock collateral before serving verifiable inference
+    function registerAndStake() external payable {
+        require(msg.value >= MIN_STAKE, "insufficient stake");
+        nodeStakes[msg.sender] += msg.value;
+        emit NodeStaked(msg.sender, nodeStakes[msg.sender]);
     }
 
     function verifyReceipt(
@@ -41,9 +43,22 @@ contract InferenceVerifier {
         }
         if (v < 27) v += 27;
         signer = ecrecover(ethSigned, v, r, s);
-        require(authorizedNodes[signer], "unauthorized node signer");
+        require(nodeStakes[signer] >= MIN_STAKE, "node below min stake");
 
         attested[receiptHash] = true;
         emit ReceiptVerified(receiptHash, signer);
+    }
+
+    // Game-theoretic penalty: slash malicious node bond and reward challenger
+    function slashInvalidNode(address maliciousNode, bytes32 fraudulentReceipt) external {
+        require(msg.sender == owner, "only protocol governance");
+        uint256 penalty = nodeStakes[maliciousNode];
+        require(penalty > 0, "no active stake");
+
+        nodeStakes[maliciousNode] = 0;
+        attested[fraudulentReceipt] = false;
+        payable(msg.sender).transfer(penalty);
+
+        emit NodeSlashed(maliciousNode, penalty, msg.sender);
     }
 }

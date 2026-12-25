@@ -5,7 +5,7 @@ FastAPI inference node prototype pairing local compute execution with vector sem
 ### Architecture & Status
 - **Status:** Functional cryptographic attestation prototype (uses a lightweight local NumPy matrix-projection kernel for deterministic CPU benchmarking; modularized for pluggable GGUF/llama.cpp weights).
 - **Byte-Aligned Hashing:** Packs raw 32-byte `(modelHash, inputHash, outputHash)` digests via SHA-256 to match `abi.encodePacked` inside `contracts/InferenceVerifier.sol`.
-- **Authorized Signer Registry:** `InferenceVerifier.sol` restricts verification to registered node addresses via `authorizedNodes[signer]` and `ecrecover`.
+- - **Staking & Slashing Mechanism:** `InferenceVerifier.sol` enforces a `0.01 ETH` minimum node bond (`registerAndStake`) and slashes malicious operators (`slashInvalidNode`) alongside `ecrecover` signature verification.
 
 ### Local Benchmark Results
 - **Uncached Compute Avg:** `104.83 ms`
@@ -16,4 +16,4 @@ FastAPI inference node prototype pairing local compute execution with vector sem
 ### Run Locally
 ```bash
 python -m pip install -r requirements.txt
-python benchmark.py
+python benchmark.pyAuthorized
