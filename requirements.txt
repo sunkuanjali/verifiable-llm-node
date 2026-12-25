@@ -7,4 +7,4 @@ torch
 transformers
 accelerate
 py-solc-x
-eth-tester[py-evm]
+pytest
