@@ -4,3 +4,6 @@ eth-account
 numpy
 pydantic
 httpx
+torch
+transformers
+accelerate

@@ -4,31 +4,31 @@ from node import app
 
 client = TestClient(app)
 PROMPTS = [
-    "Prove off-chain inference via ECDSA",
-    "Semantic cache hit latency benchmark",
-    "Verify ecrecover calldata gas cost",
+    "Explain cryptographic attestation in one sentence.",
+    "What is vector similarity caching?",
 ]
 
 def run():
-    cold, warm = [], []
+    cold_ms, warm_ms, tps_list = [], [], []
     last_receipt = None
+
     for p in PROMPTS:
-        r = client.post("/v1/infer", json={"prompt": p, "use_cache": False}).json()
-        cold.append(r["latency_ms"])
+        r = client.post("/v1/infer", json={"prompt": p, "max_new_tokens": 24, "use_cache": False}).json()
+        cold_ms.append(r["latency_ms"])
+        tps_list.append(r["tokens_per_sec"])
         last_receipt = r["attestation"]
 
-    for _ in range(15):
+    for _ in range(10):
         for p in PROMPTS:
-            r = client.post("/v1/infer", json={"prompt": p, "use_cache": True}).json()
-            warm.append(r["latency_ms"])
+            r = client.post("/v1/infer", json={"prompt": p, "max_new_tokens": 24, "use_cache": True}).json()
+            warm_ms.append(r["latency_ms"])
 
-    c_avg = round(statistics.mean(cold), 2)
-    w_avg = round(statistics.mean(warm), 2)
-    print(f"Uncached Avg : {c_avg} ms")
-    print(f"Cached Avg   : {w_avg} ms")
-    print(f"Node Signer  : {last_receipt['node_signer']}")
-    print(f"Receipt Hash : {last_receipt['receipt_hash']}")
-    print(f"Signature    : {last_receipt['signature']}")
+    print(f"Real Qwen CPU Speed : {round(statistics.mean(tps_list), 2)} tokens/sec")
+    print(f"Uncached Avg        : {round(statistics.mean(cold_ms), 2)} ms")
+    print(f"Cached Avg          : {round(statistics.mean(warm_ms), 2)} ms")
+    print(f"Node Signer         : {last_receipt['node_signer']}")
+    print(f"Model Hash          : {last_receipt['model_hash']}")
+    print(f"Receipt Hash        : {last_receipt['receipt_hash']}")
 
 if __name__ == "__main__":
     run()
