@@ -3,7 +3,6 @@ import os
 import time
 from typing import Dict
 
-import numpy as np
 import torch
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -11,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-app = FastAPI(title="Verifiable LLM Node", version="1.0.0")
+app = FastAPI(title="Verifiable LLM Node", version="1.1.0")
 
 DEV_KEY = os.getenv(
     "NODE_PRIVATE_KEY",
@@ -22,34 +21,33 @@ MODEL_ID = "Qwen/Qwen2.5-0.5B-Instruct"
 
 print(f"Loading open-source weights: {MODEL_ID} on CPU...")
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
-model = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype=torch.float32)
+model = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype=torch.float32)
 model.eval()
 
-# Hash actual model config + parameter count to bind weights to attestation
+# Bind model ID and exact parameter count into a 32-byte digest
 param_fingerprint = f"{MODEL_ID}:params={sum(p.numel() for p in model.parameters())}"
 MODEL_HASH_BYTES = hashlib.sha256(param_fingerprint.encode("utf-8")).digest()
 
+# Exact deterministic cache keyed by SHA-256(normalized_prompt + max_new_tokens)
 cache_store: Dict[str, dict] = {}
+
 
 class InferReq(BaseModel):
     prompt: str = Field(..., min_length=2, max_length=1000)
     max_new_tokens: int = Field(default=24, ge=4, le=128)
     use_cache: bool = True
 
-def get_vec(text: str) -> np.ndarray:
-    h = int(hashlib.sha256(text.strip().lower().encode("utf-8")).hexdigest(), 16)
-    v = np.array(
-        [(h % 997) / 997.0, ((h >> 10) % 997) / 997.0, ((h >> 20) % 997) / 997.0],
-        dtype=np.float32,
-    )
-    norm = np.linalg.norm(v)
-    return v / norm if norm > 0 else v
+
+def make_cache_key(prompt: str, max_new_tokens: int) -> str:
+    raw = f"{prompt.strip().lower()}::{max_new_tokens}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
 
 def attest(prompt: str, output: str) -> dict:
     in_bytes = hashlib.sha256(prompt.encode("utf-8")).digest()
     out_bytes = hashlib.sha256(output.encode("utf-8")).digest()
 
-    # Exact byte-level match with Solidity: sha256(abi.encodePacked(modelHash, inputHash, outputHash))
+    # Byte-aligned with Solidity: sha256(abi.encodePacked(modelHash, inputHash, outputHash))
     receipt_bytes = hashlib.sha256(MODEL_HASH_BYTES + in_bytes + out_bytes).digest()
     signed = Account.sign_message(encode_defunct(primitive=receipt_bytes), private_key=DEV_KEY)
     return {
@@ -61,9 +59,11 @@ def attest(prompt: str, output: str) -> dict:
         "signature": "0x" + signed.signature.hex(),
     }
 
+
 @app.get("/health")
 def health():
     return {"status": "ok", "signer": SIGNER.address, "model": MODEL_ID}
+
 
 @app.post("/v1/infer")
 def infer(req: InferReq):
@@ -72,18 +72,17 @@ def infer(req: InferReq):
     if not clean:
         raise HTTPException(status_code=400, detail="empty prompt")
 
-    q_vec = get_vec(clean)
+    cache_key = make_cache_key(clean, req.max_new_tokens)
 
-    if req.use_cache:
-        for entry in cache_store.values():
-            if float(np.dot(q_vec, entry["vec"])) > 0.995:
-                return {
-                    "source": "semantic_cache",
-                    "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
-                    "tokens_per_sec": entry["tps"],
-                    "output": entry["output"],
-                    "attestation": entry["attestation"],
-                }
+    if req.use_cache and cache_key in cache_store:
+        entry = cache_store[cache_key]
+        return {
+            "source": "exact_cache",
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "tokens_per_sec": entry["tps"],
+            "output": entry["output"],
+            "attestation": entry["attestation"],
+        }
 
     inputs = tokenizer(clean, return_tensors="pt")
     with torch.no_grad():
@@ -101,8 +100,7 @@ def infer(req: InferReq):
     tps = round(new_tokens / elapsed_sec, 2)
     receipt = attest(clean, out_text)
 
-    cache_store[receipt["input_hash"]] = {
-        "vec": q_vec,
+    cache_store[cache_key] = {
         "output": out_text,
         "tps": tps,
         "attestation": receipt,
