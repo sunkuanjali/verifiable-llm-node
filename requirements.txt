@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+eth-account
+numpy
+pydantic
+httpx
